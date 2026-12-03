@@ -60,6 +60,10 @@ def game_rows(c,season,week=None):
     if week is None:rows=c.execute('SELECT data FROM games WHERE season=?',(season,))
     else:rows=c.execute('SELECT data FROM games WHERE season=? AND week=?',(season,week))
     return [json.loads(r['data']) for r in rows]
+def is_manual_game(g):
+    # Existing manual games used server-generated 24-character hex IDs; ESPN IDs are numeric.
+    ident=str(g.get('id',''))
+    return g.get('source')=='manual' or (not g.get('source') and len(ident)==24 and all(char in '0123456789abcdef' for char in ident))
 def put_game(c,g,season,week):c.execute('INSERT OR REPLACE INTO games VALUES(?,?,?,?)',(g['id'],season,week,json.dumps(g)))
 def revealed_game_picks(c,games,season,week,at=None):
     # Disclose only published games that have actually reached their lock time.
@@ -375,7 +379,7 @@ def application(environ,start_response):
                     season,week=period(data);c.execute('BEGIN');state_games=game_rows(c,season,week)
                     if user['role']=='admin':
                         picked={row[0] for row in c.execute('SELECT DISTINCT game_id FROM picks WHERE season=? AND week=?',(season,week))}
-                        state_games=[{**g,'hasPicks':g['id'] in picked} for g in state_games]
+                        state_games=[{**g,'hasPicks':g['id'] in picked,'canDeleteManual':is_manual_game(g) and not g.get('included') and g['id'] not in picked} for g in state_games]
                     else:state_games=[g for g in state_games if g.get('included')]
                     last=c.execute('SELECT value FROM meta WHERE key=?',(f'last-{season}-{week}',)).fetchone()
                     official,live_board=standings(c,season,include_live=True)
@@ -470,8 +474,17 @@ def application(environ,start_response):
                         if any(not isinstance(data.get(k),int) or not 0<=data[k]<=200 for k in ('homeScore','awayScore')):raise Problem('Scores must be integers from 0 to 200')
                         if kickoff(g)>time.time() and data['status']=='final':raise Problem('Cannot finalize a game before kickoff')
                         g.update(status=data['status'],homeScore=data['homeScore'],awayScore=data['awayScore']);put_game(c,g,season,week);result={'ok':True}
+                    elif route=='admin/game/delete':
+                        season,week=period(data);c.execute('BEGIN IMMEDIATE')
+                        g=next((g for g in game_rows(c,season,week) if g['id']==data.get('id')),None)
+                        if not g:raise Problem('Unknown game',404)
+                        if not is_manual_game(g):raise Problem('Only manually added games can be deleted.',409)
+                        if g.get('included'):raise Problem('This game is published. Unpublish it before deleting.',409)
+                        if c.execute('SELECT 1 FROM picks WHERE game_id=? AND season=? AND week=?',(g['id'],season,week)).fetchone():raise Problem('A game with saved picks cannot be deleted.',409)
+                        c.execute('DELETE FROM games WHERE id=? AND season=? AND week=?',(g['id'],season,week))
+                        result={'ok':True}
                     elif route=='admin/game':
-                        season,week=period(data);g=data['game'];validate_game(g);g.update(id=secrets.token_hex(12),included=False,status='scheduled');put_game(c,g,season,week);result={'ok':True}
+                        season,week=period(data);g=data['game'];validate_game(g);g.update(id=secrets.token_hex(12),included=False,status='scheduled',source='manual');put_game(c,g,season,week);result={'ok':True}
                     elif route=='admin/slate/text':
                         season,week=period(data);current_games=game_rows(c,season,week)
                         if data.get('expectedRevision')!=notifications.revision(current_games):raise Problem('The published slate changed. Refresh and review it before texting members.',409)
@@ -528,7 +541,7 @@ def period(data):
     if not (2000<=season<=2100 and 1<=week<=18):raise Problem('Season or week is out of range')
     return season,week
 def validate_game(g):
-    if not g.get('away') or not g.get('home') or not isinstance(g.get('spread'),(float,int)) or abs(g['spread'])>100 or kickoff(g)<=time.time():raise Problem('Teams, a valid spread, and a future kickoff are required')
+    if not g.get('away') or not g.get('home') or isinstance(g.get('spread'),bool) or not isinstance(g.get('spread'),(float,int)) or not math.isfinite(g['spread']) or abs(g['spread'])>100 or kickoff(g)<=time.time():raise Problem('Teams, a valid spread, and a future kickoff are required')
 initialize()
 if __name__=='__main__':
     from wsgiref.simple_server import make_server

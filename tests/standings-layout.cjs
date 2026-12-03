@@ -25,6 +25,7 @@ const {chromium}=require('playwright');
    weeklyLiveBoard={rows:weeklyStandings.map(row=>({...row,projectedPoints:1,livePoints:1,livePicks:2,liveWins:1})),activeGames:2};
    const base={away:'Minnesota Golden Gophers',home:'Wisconsin Badgers',awayAbbr:'MINN',homeAbbr:'WIS',awayId:135,homeId:275,awayRecord:'6–5',homeRecord:'7–4',spread:-7.5,included:true,network:'ESPN / ABC College Football',bookmaker:'DraftKings',venue:'Camp Randall Stadium',venueCity:'Madison, WI',kickoff:new Date(Date.now()+86400000).toISOString()};
    games=[{...base,id:'open',status:'scheduled'},{...base,id:'live',status:'live',kickoff:new Date(Date.now()-3600000).toISOString(),away:'Nebraska Cornhuskers',home:'Iowa Hawkeyes',awayAbbr:'NEB',homeAbbr:'IOWA',awayScore:7,homeScore:31,homeId:2294,awayId:158,period:'Q4 · 0:24',possessionId:2294,downDistance:'4th & 12',fieldPosition:'IOWA 13',lastPlay:'(01:00) #26 X. Williams rush middle for 1 yard loss to the IOWA13 (#42 D. Wacker).',homeTimeouts:0,awayTimeouts:0},{...base,id:'final',status:'final',homeScore:21,awayScore:24}];
+   games.push({...base,id:'manual',source:'manual',included:false,canDeleteManual:true,status:'scheduled',away:'Auburn',home:'Thompson'});
    picks={open:'home',live:'home',final:'away'};saved={...picks};members=standings.map(row=>({...row,active:true,role:row.id===user.id?'admin':'member'}));
    lockedPicks={live:{home:members.map(m=>({id:m.id,name:m.name})),away:[],none:[]}};
    pickSubmissions={gameCount:3,firstKickoff:Date.now()/1000-3600,firstGameStarted:true,members:members.map(m=>({...m,savedCount:3,lastSavedAt:Date.now()/1000-86400}))};
@@ -62,6 +63,10 @@ const {chromium}=require('playwright');
     assert(geometry.scroll<=geometry.width+1,`Page overflow at ${width} on ${tab}: ${JSON.stringify(geometry)}`);
     assert.deepEqual(geometry.bad,[],`Content clipped at ${width} on ${tab}: ${JSON.stringify(geometry.bad)}`);
     assert.equal(await page.locator('.savebar').count(),0,'Saved picks must not leave an overlay');
+    if(tab==='admin'){
+     await page.locator('#line').fill('22.5');await page.locator('#toggleManualSpreadSign').click();assert.equal(await page.locator('#line').inputValue(),'-22.5');
+     await page.locator('[data-delete-game="manual"]').click();assert(await page.locator('#confirmDeleteGame').isVisible());await page.locator('#cancelDeleteGame').click();
+    }
     if(width===393){await page.evaluate(()=>scrollTo(0,0));await page.screenshot({path:`layout-screenshots/mobile-${tab}.png`,fullPage:true})}
     if(tab==='picks'){
      await page.evaluate(()=>{picks.open='away';render()});
