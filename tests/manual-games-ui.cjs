@@ -10,7 +10,7 @@ const game={id:'g',away:'Away',home:'Home',spread:-3.5,status:'scheduled',includ
 let state={user:{id:'me',name:'Me',role:'member',slateEmails:true},games:[game],picks:{},standings:[],members:[],seasons:[2027],slatePublication:{revision:'R'},notificationAdmin:null};
 (async()=>{
  await new Promise(setImmediate);context.crypto=require('node:crypto').webcrypto;
- const manual={...game,id:'manual',included:false,canDeleteManual:true,source:'manual'};
+ const manual={...game,id:'manual',included:false,canDeleteManual:true,canEditManual:true,source:'manual'};
  state={...state,user:{...state.user,role:'admin'},games:[manual,{...manual,id:'keep'}]};
  handler=async()=>response(200,state);await run('load()');run("location.hash='#admin';render()");
  assert.match(el('#app').innerHTML,/data-delete-game="manual"/);
@@ -33,5 +33,28 @@ let state={user:{id:'me',name:'Me',role:'member',slateEmails:true},games:[game],
  // Add a game with a phone-entered negative line.
  el('#away').value='Auburn';el('#home').value='Thompson';el('#line').value='22.5';el('#toggleManualSpreadSign').click();el('#kickoff').value='2099-12-04T19:00';
  calls.length=0;await el('#addGame').click();const add=calls.find(c=>c.url==='/api/admin/game');assert(add);assert.equal(JSON.parse(add.options.body).game.spread,-22.5);
+
+ run('editManualGame(games[0])');assert.match(el('#modalBody').innerHTML,/Edit game details/);
+ el('#editManualKickoff').value=run('localKickoffValue(games[0].kickoff)');
+ el('#editManualAwayConference').value='AHSAA 6A';el('#editManualHomeConference').value='AHSAA 6A';el('#editManualVenue').value='Protective Stadium';el('#editManualVenueLocation').value='Birmingham, AL';
+ calls.length=0;handler=async(url,options)=>{
+  if(url==='/api/admin/game/update'){
+   const body=JSON.parse(options.body);state.games=state.games.map(g=>g.id===body.id?{...g,awayConference:body.awayConference,homeConference:body.homeConference,venue:body.venue,venueLocation:body.venueLocation}:g);return response(200,{ok:true});
+  }
+  return response(200,state);
+ };
+ await el('#manualDetailsForm').submit({preventDefault(){}});
+ const update=calls.find(c=>c.url==='/api/admin/game/update');assert(update);const body=JSON.parse(update.options.body);
+ assert.equal(body.id,'keep');assert.equal(body.awayConference,'AHSAA 6A');assert.equal(body.venue,'Protective Stadium');assert.equal(body.expected.venue,'');
+ assert.equal(run('slateDraft.items.keep.included'),true);assert.equal(el('#modal').open,false);
+ assert.match(run('gameCard(games[0])'),/AHSAA 6A/);assert.match(run('gameCard(games[0])'),/Protective Stadium/);
+ run("games[0].included=true;editManualGame(games[0])");
+ el('#editManualKickoff').value='2099-12-04T19:00:00';el('#confirmManualKickoff').checked=false;
+ await el('#manualDetailsForm').submit({preventDefault(){}});assert.match(el('#manualDetailsError').textContent,/Confirm/);
+ el('#confirmManualKickoff').checked=true;handler=async()=>response(409,{error:'Game details changed.'});
+ await el('#manualDetailsForm').submit({preventDefault(){}});assert.match(el('#manualDetailsError').textContent,/Game details changed/);
+ run("games[0].status='live';editManualGame(games[0])");assert.match(el('#modalBody').innerHTML,/disabled/);assert.match(el('#modalBody').innerHTML,/League\/conference labels and location can still be corrected/);
+ assert.equal(run('canEditManualGame({})'),false);
+
  console.log('Manual game deletion confirmation/rejection/draft preservation and phone negative spreads passed');
 })().catch(error=>{console.error(error);process.exitCode=1});
