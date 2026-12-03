@@ -41,6 +41,7 @@ jobs:
           node tests/weekly-standings-ui.cjs
           node tests/manual-games-ui.cjs
           node tests/manual-live-ui.cjs
+          node tests/team-logos-ui.cjs
           python -m py_compile server.py social_auth.py invitations.py password_reset.py notifications.py notify.py sync.py ops/backup.py infra/account_services.py
           for script in infra/*.sh; do bash -n "$script"; done
           python -m unittest discover -s infra/tests -v

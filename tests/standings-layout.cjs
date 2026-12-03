@@ -72,6 +72,13 @@ const {chromium}=require('playwright');
      await page.locator('#line').fill('22.5');await page.locator('#toggleManualSpreadSign').click();assert.equal(await page.locator('#line').inputValue(),'-22.5');
      await page.locator('[data-delete-game="manual"]').click();assert(await page.locator('#confirmDeleteGame').isVisible());await page.locator('#cancelDeleteGame').click();
      await page.locator('[data-edit-game="manual"]').click();assert(await page.locator('#manualDetailsForm').isVisible());
+     await page.locator('#editManualawayLogoFile').setInputFiles('dist/assets/team-logos/333.png');
+     await page.waitForFunction(()=>document.querySelector('#editManualawayLogoPreview').src.startsWith('data:image/png;base64,')&&!document.querySelector('#saveManualDetails').disabled);
+     assert(await page.locator('#editManualawayLogoPreview').isVisible());
+     await page.locator('#editManualawayLogoRemove').click();assert.equal(await page.locator('#editManualawayLogoPreview').isVisible(),false);
+     await page.locator('#editManualhomeLogoFile').setInputFiles({name:'bad.svg',mimeType:'image/svg+xml',buffer:Buffer.from('<svg></svg>')});
+     await page.waitForFunction(()=>document.querySelector('#editManualhomeLogoStatus').textContent.includes('Choose a PNG'));
+     await page.locator('#editManualhomeLogoRemove').click();
      const dialogOverflow=await page.locator('#modal').evaluate(el=>el.scrollWidth>el.clientWidth+1);assert.equal(dialogOverflow,false,'Manual details dialog must fit the viewport');await page.locator('#cancelManualDetails').click();
     }
     if(width===393){await page.evaluate(()=>scrollTo(0,0));await page.screenshot({path:`layout-screenshots/mobile-${tab}.png`,fullPage:true})}
