@@ -187,3 +187,10 @@ When adding a game on a phone, enter the spread and use the **− / +** button b
 ### Edit manual game details
 
 Use **Edit game details** beneath a manually added matchup to change kickoff, each team's league/conference label, venue/stadium and city/state. The optional labels and location can also be set when adding a game. Kickoff uses the device's local time and is stored with a time zone. Published kickoff changes require confirmation; saved picks stay attached and a visible kickoff-update notice appears on game cards. Kickoff cannot change after a game locks. Labels and location can still be corrected afterward. Feed games are excluded; stale editors must reopen before saving. Existing spreads, results and picks are preserved.
+
+
+### Manually update a live game
+
+After a published manual game's kickoff, commissioners can select **Update score / clock** in Commissioner tools or on the Weekly picks / Scoreboard game card. Enter both scores, choose quarter, halftime or overtime, and enter minutes/seconds remaining. The clock is a snapshot and does not count down automatically. Saved updates appear through the existing live polling and drive weekly/season projections. Cards identify the time of the manual update; manual games are not treated as delayed automatic feeds.
+
+Choose **Final** and confirm to settle the result, or **Void** to remove it from scoring. Final score corrections remain possible, but the live editor cannot reopen a final or void game. The server checks commissioner role, manual origin, publication, kickoff, valid scores/clock and stale editors. Picks/spreads are preserved. No external feed or additional service is required.
