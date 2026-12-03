@@ -238,3 +238,5 @@ main{width:100%}
 @media(max-width:580px){.game-body{align-items:stretch}.team{grid-template-rows:minmax(0,1fr) auto}}
 
 @media(min-width:581px){aside nav a{margin-left:0;margin-right:0;min-width:0;max-width:100%}}
+
+.manual-spread-control{display:flex;gap:8px;align-items:stretch}.manual-spread-control input{flex:1;min-width:0}.manual-spread-control .button{flex:0 0 58px;justify-content:center;min-height:44px;font-size:15px}.field #manualSpreadHelp{font-size:10px;line-height:1.6;color:#c4baa6;margin-top:7px}.delete-manual-game{display:block;max-width:100%;margin-top:7px;padding:6px 0;border:0;background:none;color:#e6b49e;text-decoration:underline;font-size:11px;text-align:left;min-height:32px}

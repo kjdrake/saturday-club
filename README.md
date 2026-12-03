@@ -175,3 +175,10 @@ Opening the site without a season/week link selects ESPN's current college-footb
 ## Weekly and overall standings
 
 Standings shows the selected week's table followed by the overall season table. The week selector also lets you review earlier weeks. Both tables show final W–L–P and Win %, including in Live projections mode. Win % is wins divided by wins plus losses, rounded to one decimal; pushes, skipped games, void games and unfinished games do not count in that denominator. A dash means no decided picks. Rankings remain based on points (pushes earn half a point), with shared ranks for ties. Live projections are separate from final records and percentages. CSV exports include both scopes, season/week, records and percentages. Saved picks and scoring rules are unchanged.
+
+
+## Manual game controls
+
+In Commissioner tools, unpublished manually added games with no saved picks have a **Delete game** action beneath the matchup. Confirm to remove the game and its local draft selection. Published games, feed games and games with saved picks cannot be deleted; the server rechecks eligibility on confirmation. Existing manual games remain supported.
+
+When adding a game on a phone, enter the spread and use the **− / +** button beside Home spread to change its sign. Negative favors the home team; positive favors the away team. Spreads must be finite numbers from −100 to +100.
