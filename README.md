@@ -10,7 +10,7 @@ Running the included Python server switches the same interface to authenticated 
 
 ## Run locally
 
-Python 3.12 is recommended. The core server has no third-party dependencies.
+Python 3.12 is recommended. Install server dependencies first with `python -m pip install -r requirements.txt`.
 
 ```sh
 export ADMIN_EMAIL=you@example.com
@@ -187,3 +187,17 @@ When adding a game on a phone, enter the spread and use the **− / +** button b
 ### Edit manual game details
 
 Use **Edit game details** beneath a manually added matchup to change kickoff, each team's league/conference label, venue/stadium and city/state. The optional labels and location can also be set when adding a game. Kickoff uses the device's local time and is stored with a time zone. Published kickoff changes require confirmation; saved picks stay attached and a visible kickoff-update notice appears on game cards. Kickoff cannot change after a game locks. Labels and location can still be corrected afterward. Feed games are excluded; stale editors must reopen before saving. Existing spreads, results and picks are preserved.
+
+
+### Manually update a live game
+
+After a published manual game's kickoff, commissioners can select **Update score / clock** in Commissioner tools or on the Weekly picks / Scoreboard game card. Enter both scores, choose quarter, halftime or overtime, and enter minutes/seconds remaining. The clock is a snapshot and does not count down automatically. Saved updates appear through the existing live polling and drive weekly/season projections. Cards identify the time of the manual update; manual games are not treated as delayed automatic feeds.
+
+Choose **Final** and confirm to settle the result, or **Void** to remove it from scoring. Final score corrections remain possible, but the live editor cannot reopen a final or void game. The server checks commissioner role, manual origin, publication, kickoff, valid scores/clock and stale editors. Picks/spreads are preserved. No external feed or additional service is required.
+
+
+### Upload manual team logos
+
+The add-game form and Edit game details offer separate away/home logo uploads, previews and Remove logo controls. Choose PNG, JPEG or WebP files up to 10 MB; the browser resizes them to a maximum of 256 pixels before upload. The server validates and re-encodes them as PNG, strips image metadata, and stores them in SQLite. Uploaded logos override automatic school matches on picks, scoreboard, standings cards and the slate builder. Removing one restores the normal fallback. Changes take effect on Save game details; cancel leaves saved logos unchanged.
+
+Images are kept with the league database, survive deployments and are included in normal SQLite backups. Replacing/removing a logo or deleting a manual game cleans up images that no other game references. No separate storage service is required.

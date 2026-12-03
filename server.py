@@ -1,7 +1,8 @@
 """Saturday Club: portable WSGI application, SQLite persistence, public feed adapters."""
-import os, json, sqlite3, hashlib, secrets, hmac, time, datetime, urllib.request, urllib.parse, threading, math
+import os, io, base64, warnings, json, sqlite3, hashlib, secrets, hmac, time, datetime, urllib.request, urllib.parse, threading, math
 from pathlib import Path
 from http.cookies import SimpleCookie
+from PIL import Image, UnidentifiedImageError
 import social_auth
 import invitations
 import password_reset
@@ -16,6 +17,7 @@ CREATE TABLE IF NOT EXISTS users(id TEXT PRIMARY KEY,name TEXT NOT NULL,email TE
 CREATE TABLE IF NOT EXISTS sessions(token TEXT PRIMARY KEY,user_id TEXT NOT NULL,expires REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS invites(code TEXT PRIMARY KEY,name TEXT NOT NULL,expires REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS games(id TEXT NOT NULL,season INTEGER NOT NULL,week INTEGER NOT NULL,data TEXT NOT NULL,PRIMARY KEY(id,season,week));
+CREATE TABLE IF NOT EXISTS team_logos(id TEXT PRIMARY KEY,png BLOB NOT NULL);
 CREATE TABLE IF NOT EXISTS picks(user_id TEXT NOT NULL,game_id TEXT NOT NULL,season INTEGER NOT NULL,week INTEGER NOT NULL,side TEXT NOT NULL,PRIMARY KEY(user_id,game_id,season,week));
 CREATE TABLE IF NOT EXISTS pick_submissions(user_id TEXT NOT NULL,season INTEGER NOT NULL,week INTEGER NOT NULL,saved_at REAL NOT NULL,PRIMARY KEY(user_id,season,week));
 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY,value TEXT);
@@ -66,7 +68,7 @@ def is_manual_game(g):
     return g.get('source')=='manual' or (not g.get('source') and len(ident)==24 and all(char in '0123456789abcdef' for char in ident))
 MANUAL_DETAIL_LIMITS={'awayConference':120,'homeConference':120,'venue':200,'venueLocation':160}
 def manual_details(g):
-    return {key:g.get(key) or '' for key in ('kickoff',*MANUAL_DETAIL_LIMITS)}
+    return {key:g.get(key) or '' for key in ('kickoff',*MANUAL_DETAIL_LIMITS,'awayLogoId','homeLogoId')}
 def validate_manual_details(data):
     details={}
     for key,maximum in MANUAL_DETAIL_LIMITS.items():
@@ -74,6 +76,40 @@ def validate_manual_details(data):
         if not isinstance(value,str) or len(value)>maximum or any(ord(char)<32 or ord(char)==127 for char in value):raise Problem('Enter valid league/conference and location text.')
         details[key]=value.strip()
     return details
+def normalize_team_logo(value):
+    if not isinstance(value,str) or not value.startswith('data:image/png;base64,') or len(value)>410000:raise Problem('Choose a PNG, JPEG or WebP image using the upload control.')
+    try:
+        raw=base64.b64decode(value.split(',',1)[1],validate=True)
+        if len(raw)>300000:raise ValueError()
+        with warnings.catch_warnings():
+            warnings.simplefilter('error',Image.DecompressionBombWarning)
+            with Image.open(io.BytesIO(raw),formats=['PNG']) as original:
+                if original.width<1 or original.height<1 or original.width*original.height>1048576:raise ValueError()
+                original.load();image=original.convert('RGBA');image.thumbnail((256,256),Image.Resampling.LANCZOS)
+            image.info.clear();output=io.BytesIO();image.save(output,format='PNG');return output.getvalue()
+    except (ValueError,OSError,UnidentifiedImageError,Image.DecompressionBombWarning,Image.DecompressionBombError):raise Problem('That image could not be read. Choose a valid PNG, JPEG or WebP image.') from None
+
+def apply_team_logos(c,g,data):
+    for side in ('away','home'):
+        key=side+'Logo'
+        if key not in data:continue
+        value=data[key]
+        if value is None:g.pop(side+'LogoId',None)
+        else:
+            png=normalize_team_logo(value);ident=hashlib.sha256(png).hexdigest()
+            c.execute('INSERT OR IGNORE INTO team_logos VALUES(?,?)',(ident,png));g[side+'LogoId']=ident
+        g.pop(key,None);g.pop(side+'LogoData',None)
+
+def prune_team_logos(c,ids):
+    ids={ident for ident in ids if ident}
+    if not ids:return
+    used=set()
+    for row in c.execute('SELECT data FROM games'):
+        game=json.loads(row['data']);used.update(game.get(side+'LogoId') for side in ('away','home'))
+    for ident in ids-used:c.execute('DELETE FROM team_logos WHERE id=?',(ident,))
+
+def manual_live_snapshot(g):
+    return {key:g.get(key) for key in ('status','awayScore','homeScore','manualQuarter','clock','manualUpdatedAt')}
 def put_game(c,g,season,week):c.execute('INSERT OR REPLACE INTO games VALUES(?,?,?,?)',(g['id'],season,week,json.dumps(g)))
 def revealed_game_picks(c,games,season,week,at=None):
     # Disclose only published games that have actually reached their lock time.
@@ -132,18 +168,25 @@ def standings(c,season,include_live=False,week=None):
     projections=ranked(projections,'projectedPoints')
     for row in projections:row['movement']=row['officialRank']-row['rank']
     live_games=[(key,g) for key,g in gs.items() if g.get('included') and g.get('status')=='live']
-    stamps=[];missing=False
+    stamps=[];manual_stamps=[];missing=False
     week_stamps={week:c.execute('SELECT value FROM meta WHERE key=?',(f'last-{season}-{week}',)).fetchone() for week in {key[1] for key,g in live_games}}
     for key,game in live_games:
+        if is_manual_game(game):
+            if game.get('manualUpdatedAt'):
+                try:manual_stamps.append(datetime.datetime.fromisoformat(game['manualUpdatedAt'].replace('Z','+00:00')))
+                except (ValueError,TypeError):pass
+            continue
         value=game.get('feedCheckedAt') or (week_stamps[key[1]]['value'] if week_stamps[key[1]] else None)
         if value:
             try:stamps.append(datetime.datetime.fromisoformat(value.replace('Z','+00:00')))
             except (ValueError,TypeError):missing=True
         else:missing=True
     oldest=min(stamps) if stamps else None
+    manual_count=sum(is_manual_game(game) for key,game in live_games)
+    last_update=oldest if len(live_games)>manual_count else (min(manual_stamps) if manual_stamps else None)
     incomplete=sum(points(game,'home',include_live=True) is None for key,game in live_games)
-    stale=bool(live_games) and (incomplete>0 or missing or oldest is None or time.time()-oldest.timestamp()>60)
-    return official,{'rows':projections,'activeGames':len(live_games),'incompleteGames':incomplete,'updatedAt':oldest.isoformat() if oldest else None,'stale':stale,'scoreRefreshSeconds':SCORE_REFRESH_SECONDS}
+    stale=incomplete>0 or (len(live_games)>manual_count and (missing or oldest is None or time.time()-oldest.timestamp()>60))
+    return official,{'rows':projections,'activeGames':len(live_games),'incompleteGames':incomplete,'manualGames':manual_count,'updatedAt':last_update.isoformat() if last_update else None,'stale':stale,'scoreRefreshSeconds':SCORE_REFRESH_SECONDS}
 def fetch_json(url):
     with urllib.request.urlopen(urllib.request.Request(url,headers={'User-Agent':'SaturdayClub/1.0'}),timeout=15) as r:return json.load(r)
 def betting_odds():
@@ -384,12 +427,19 @@ def application(environ,start_response):
                 c.execute('DELETE FROM sessions WHERE token=?',(hashlib.sha256(token.encode()).hexdigest(),));headers.append(('Set-Cookie','sc_session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0'));result={'ok':True}
             else:
                 if route!='health' and not user:raise Problem('Sign in required',401)
-                if route=='health':result={'ok':True}
+                if route.startswith('team-logo/') and method=='GET':
+                    ident=route.split('/',1)[1]
+                    if len(ident)!=64 or any(char not in '0123456789abcdef' for char in ident):raise Problem('Logo not found',404)
+                    row=c.execute('SELECT png FROM team_logos WHERE id=?',(ident,)).fetchone()
+                    if not row:raise Problem('Logo not found',404)
+                    png=bytes(row['png']);image_headers=[pair for pair in headers if pair[0]!='Cache-Control']
+                    start_response('200 OK',image_headers+[('Content-Type','image/png'),('Content-Length',str(len(png))),('Cache-Control','private, max-age=31536000, immutable')]);return [png]
+                elif route=='health':result={'ok':True}
                 elif route=='state' and method=='GET':
                     season,week=period(data);c.execute('BEGIN');state_games=game_rows(c,season,week)
                     if user['role']=='admin':
                         picked={row[0] for row in c.execute('SELECT DISTINCT game_id FROM picks WHERE season=? AND week=?',(season,week))}
-                        state_games=[{**g,'hasPicks':g['id'] in picked,'canEditManual':is_manual_game(g),'canDeleteManual':is_manual_game(g) and not g.get('included') and g['id'] not in picked} for g in state_games]
+                        state_games=[{**g,'hasPicks':g['id'] in picked,'canUpdateManual':is_manual_game(g) and bool(g.get('included')) and 0<kickoff(g)<=time.time(),'canEditManual':is_manual_game(g),'canDeleteManual':is_manual_game(g) and not g.get('included') and g['id'] not in picked} for g in state_games]
                     else:state_games=[g for g in state_games if g.get('included')]
                     last=c.execute('SELECT value FROM meta WHERE key=?',(f'last-{season}-{week}',)).fetchone()
                     official,live_board=standings(c,season,include_live=True)
@@ -483,7 +533,31 @@ def application(environ,start_response):
                         if data.get('status') not in ('final','void'):raise Problem('Invalid result status')
                         if any(not isinstance(data.get(k),int) or not 0<=data[k]<=200 for k in ('homeScore','awayScore')):raise Problem('Scores must be integers from 0 to 200')
                         if kickoff(g)>time.time() and data['status']=='final':raise Problem('Cannot finalize a game before kickoff')
-                        g.update(status=data['status'],homeScore=data['homeScore'],awayScore=data['awayScore']);put_game(c,g,season,week);result={'ok':True}
+                        g.update(status=data['status'],homeScore=data['homeScore'],awayScore=data['awayScore'])
+                        if is_manual_game(g):g.update(statusDetail='FINAL' if data['status']=='final' else 'VOID',statusName='STATUS_FINAL' if data['status']=='final' else 'STATUS_CANCELED',clock='',manualUpdatedAt=now_iso(),manualUpdatedBy=user['name'],source='manual')
+                        put_game(c,g,season,week);result={'ok':True}
+                    elif route=='admin/game/live':
+                        season,week=period(data);c.execute('BEGIN IMMEDIATE')
+                        g=next((g for g in game_rows(c,season,week) if g['id']==data.get('id')),None)
+                        if not g:raise Problem('Unknown game',404)
+                        if not is_manual_game(g):raise Problem('Only manually added games can be updated here.',409)
+                        if not g.get('included') or not 0<kickoff(g)<=time.time():raise Problem('Publish this game and wait until kickoff before updating scores.',409)
+                        if data.get('expected')!=manual_live_snapshot(g):raise Problem('The score changed. Close and reopen the editor before saving.',409)
+                        state=data.get('status')
+                        if state not in ('live','final','void'):raise Problem('Choose in progress, final or void.')
+                        if g.get('status') in ('final','void') and state!=g['status']:raise Problem('A completed or void game cannot be reopened here.',409)
+                        if any(isinstance(data.get(key),bool) or not isinstance(data.get(key),int) or not 0<=data[key]<=200 for key in ('awayScore','homeScore')):raise Problem('Scores must be whole numbers from 0 to 200.')
+                        quarter=data.get('manualQuarter','Q1');clock=data.get('clock','')
+                        if quarter not in ('Q1','Q2','HT','Q3','Q4','OT'):raise Problem('Choose a valid quarter or game period.')
+                        if state=='live' and quarter not in ('HT','OT'):
+                            parts=clock.split(':') if isinstance(clock,str) else []
+                            if len(parts)!=2 or not all(part.isascii() and part.isdigit() and len(part)==2 for part in parts) or not 0<=int(parts[0])<=15 or not 0<=int(parts[1])<=59 or (int(parts[0])==15 and int(parts[1])!=0):raise Problem('Enter time remaining from 00:00 to 15:00.')
+                        else:clock=''
+                        if state!='live' and data.get('confirmed') is not True:raise Problem('Confirm the final or void result before saving.',409)
+                        label='Halftime' if quarter=='HT' else 'Overtime' if quarter=='OT' else quarter+' · '+clock
+                        if state!='live':label='FINAL' if state=='final' else 'VOID'
+                        g.update(status=state,awayScore=data['awayScore'],homeScore=data['homeScore'],manualQuarter=quarter,quarter=int(quarter[1]) if quarter.startswith('Q') else 5 if quarter=='OT' else None,clock=clock,period=label,statusDetail=label,statusName='STATUS_HALFTIME' if state=='live' and quarter=='HT' else 'STATUS_IN_PROGRESS' if state=='live' else 'STATUS_FINAL' if state=='final' else 'STATUS_CANCELED',source='manual',manualUpdatedAt=now_iso(),manualUpdatedBy=user['name'])
+                        put_game(c,g,season,week);result={'ok':True}
                     elif route=='admin/game/update':
                         season,week=period(data);c.execute('BEGIN IMMEDIATE')
                         g=next((g for g in game_rows(c,season,week) if g['id']==data.get('id')),None)
@@ -502,7 +576,8 @@ def application(environ,start_response):
                             if parsed.timestamp()<=time.time():raise Problem('Choose a future kickoff time.')
                             if g.get('included') and data.get('confirmed') is not True:raise Problem('Confirm that saved picks will lock at the new kickoff time.',409)
                             g['kickoffHistory']=[*g.get('kickoffHistory',[]),{'previous':g.get('kickoff'),'kickoff':new_time,'changedAt':now_iso(),'changedBy':user['name']}]
-                        g.update(details,kickoff=new_time,source='manual');put_game(c,g,season,week)
+                        old_logos=[g.get(side+'LogoId') for side in ('away','home')];apply_team_logos(c,g,data)
+                        g.update(details,kickoff=new_time,source='manual');put_game(c,g,season,week);prune_team_logos(c,old_logos)
                         result={'ok':True}
                     elif route=='admin/game/delete':
                         season,week=period(data);c.execute('BEGIN IMMEDIATE')
@@ -511,10 +586,12 @@ def application(environ,start_response):
                         if not is_manual_game(g):raise Problem('Only manually added games can be deleted.',409)
                         if g.get('included'):raise Problem('This game is published. Unpublish it before deleting.',409)
                         if c.execute('SELECT 1 FROM picks WHERE game_id=? AND season=? AND week=?',(g['id'],season,week)).fetchone():raise Problem('A game with saved picks cannot be deleted.',409)
-                        c.execute('DELETE FROM games WHERE id=? AND season=? AND week=?',(g['id'],season,week))
+                        c.execute('DELETE FROM games WHERE id=? AND season=? AND week=?',(g['id'],season,week));prune_team_logos(c,[g.get(side+'LogoId') for side in ('away','home')])
                         result={'ok':True}
                     elif route=='admin/game':
-                        season,week=period(data);g=data['game'];validate_game(g);g.update(validate_manual_details(g));g.update(id=secrets.token_hex(12),included=False,status='scheduled',source='manual');put_game(c,g,season,week);result={'ok':True}
+                        season,week=period(data);g=data['game'];validate_game(g);g.update(validate_manual_details(g))
+                        for side in ('away','home'):g.pop(side+'LogoId',None);g.pop(side+'LogoData',None)
+                        apply_team_logos(c,g,g);g.update(id=secrets.token_hex(12),included=False,status='scheduled',source='manual');put_game(c,g,season,week);result={'ok':True}
                     elif route=='admin/slate/text':
                         season,week=period(data);current_games=game_rows(c,season,week)
                         if data.get('expectedRevision')!=notifications.revision(current_games):raise Problem('The published slate changed. Refresh and review it before texting members.',409)
