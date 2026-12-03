@@ -182,3 +182,8 @@ Standings shows the selected week's table followed by the overall season table. 
 In Commissioner tools, unpublished manually added games with no saved picks have a **Delete game** action beneath the matchup. Confirm to remove the game and its local draft selection. Published games, feed games and games with saved picks cannot be deleted; the server rechecks eligibility on confirmation. Existing manual games remain supported.
 
 When adding a game on a phone, enter the spread and use the **− / +** button beside Home spread to change its sign. Negative favors the home team; positive favors the away team. Spreads must be finite numbers from −100 to +100.
+
+
+### Edit manual game details
+
+Use **Edit game details** beneath a manually added matchup to change kickoff, each team's league/conference label, venue/stadium and city/state. The optional labels and location can also be set when adding a game. Kickoff uses the device's local time and is stored with a time zone. Published kickoff changes require confirmation; saved picks stay attached and a visible kickoff-update notice appears on game cards. Kickoff cannot change after a game locks. Labels and location can still be corrected afterward. Feed games are excluded; stale editors must reopen before saving. Existing spreads, results and picks are preserved.

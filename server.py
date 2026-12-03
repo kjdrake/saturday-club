@@ -64,6 +64,16 @@ def is_manual_game(g):
     # Existing manual games used server-generated 24-character hex IDs; ESPN IDs are numeric.
     ident=str(g.get('id',''))
     return g.get('source')=='manual' or (not g.get('source') and len(ident)==24 and all(char in '0123456789abcdef' for char in ident))
+MANUAL_DETAIL_LIMITS={'awayConference':120,'homeConference':120,'venue':200,'venueLocation':160}
+def manual_details(g):
+    return {key:g.get(key) or '' for key in ('kickoff',*MANUAL_DETAIL_LIMITS)}
+def validate_manual_details(data):
+    details={}
+    for key,maximum in MANUAL_DETAIL_LIMITS.items():
+        value=data.get(key,'')
+        if not isinstance(value,str) or len(value)>maximum or any(ord(char)<32 or ord(char)==127 for char in value):raise Problem('Enter valid league/conference and location text.')
+        details[key]=value.strip()
+    return details
 def put_game(c,g,season,week):c.execute('INSERT OR REPLACE INTO games VALUES(?,?,?,?)',(g['id'],season,week,json.dumps(g)))
 def revealed_game_picks(c,games,season,week,at=None):
     # Disclose only published games that have actually reached their lock time.
@@ -379,7 +389,7 @@ def application(environ,start_response):
                     season,week=period(data);c.execute('BEGIN');state_games=game_rows(c,season,week)
                     if user['role']=='admin':
                         picked={row[0] for row in c.execute('SELECT DISTINCT game_id FROM picks WHERE season=? AND week=?',(season,week))}
-                        state_games=[{**g,'hasPicks':g['id'] in picked,'canDeleteManual':is_manual_game(g) and not g.get('included') and g['id'] not in picked} for g in state_games]
+                        state_games=[{**g,'hasPicks':g['id'] in picked,'canEditManual':is_manual_game(g),'canDeleteManual':is_manual_game(g) and not g.get('included') and g['id'] not in picked} for g in state_games]
                     else:state_games=[g for g in state_games if g.get('included')]
                     last=c.execute('SELECT value FROM meta WHERE key=?',(f'last-{season}-{week}',)).fetchone()
                     official,live_board=standings(c,season,include_live=True)
@@ -474,6 +484,26 @@ def application(environ,start_response):
                         if any(not isinstance(data.get(k),int) or not 0<=data[k]<=200 for k in ('homeScore','awayScore')):raise Problem('Scores must be integers from 0 to 200')
                         if kickoff(g)>time.time() and data['status']=='final':raise Problem('Cannot finalize a game before kickoff')
                         g.update(status=data['status'],homeScore=data['homeScore'],awayScore=data['awayScore']);put_game(c,g,season,week);result={'ok':True}
+                    elif route=='admin/game/update':
+                        season,week=period(data);c.execute('BEGIN IMMEDIATE')
+                        g=next((g for g in game_rows(c,season,week) if g['id']==data.get('id')),None)
+                        if not g:raise Problem('Unknown game',404)
+                        if not is_manual_game(g):raise Problem('Only manually added games can be edited here.',409)
+                        if data.get('expected')!=manual_details(g):raise Problem('Game details changed. Close and reopen the editor to review the latest values.',409)
+                        details=validate_manual_details(data)
+                        new_time=data.get('kickoff',g.get('kickoff'))
+                        try:
+                            parsed=datetime.datetime.fromisoformat(new_time.replace('Z','+00:00'))
+                            if parsed.tzinfo is None:raise ValueError()
+                        except (ValueError,TypeError,AttributeError):raise Problem('Enter a valid kickoff time with a time zone.')
+                        changed=parsed.timestamp()!=kickoff(g)
+                        if changed:
+                            if locked(g):raise Problem('Kickoff cannot change after the game has locked.',409)
+                            if parsed.timestamp()<=time.time():raise Problem('Choose a future kickoff time.')
+                            if g.get('included') and data.get('confirmed') is not True:raise Problem('Confirm that saved picks will lock at the new kickoff time.',409)
+                            g['kickoffHistory']=[*g.get('kickoffHistory',[]),{'previous':g.get('kickoff'),'kickoff':new_time,'changedAt':now_iso(),'changedBy':user['name']}]
+                        g.update(details,kickoff=new_time,source='manual');put_game(c,g,season,week)
+                        result={'ok':True}
                     elif route=='admin/game/delete':
                         season,week=period(data);c.execute('BEGIN IMMEDIATE')
                         g=next((g for g in game_rows(c,season,week) if g['id']==data.get('id')),None)
@@ -484,7 +514,7 @@ def application(environ,start_response):
                         c.execute('DELETE FROM games WHERE id=? AND season=? AND week=?',(g['id'],season,week))
                         result={'ok':True}
                     elif route=='admin/game':
-                        season,week=period(data);g=data['game'];validate_game(g);g.update(id=secrets.token_hex(12),included=False,status='scheduled',source='manual');put_game(c,g,season,week);result={'ok':True}
+                        season,week=period(data);g=data['game'];validate_game(g);g.update(validate_manual_details(g));g.update(id=secrets.token_hex(12),included=False,status='scheduled',source='manual');put_game(c,g,season,week);result={'ok':True}
                     elif route=='admin/slate/text':
                         season,week=period(data);current_games=game_rows(c,season,week)
                         if data.get('expectedRevision')!=notifications.revision(current_games):raise Problem('The published slate changed. Refresh and review it before texting members.',409)
