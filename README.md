@@ -201,3 +201,8 @@ Choose **Final** and confirm to settle the result, or **Void** to remove it from
 The add-game form and Edit game details offer separate away/home logo uploads, previews and Remove logo controls. Choose PNG, JPEG or WebP files up to 10 MB; the browser resizes them to a maximum of 256 pixels before upload. The server validates and re-encodes them as PNG, strips image metadata, and stores them in SQLite. Uploaded logos override automatic school matches on picks, scoreboard, standings cards and the slate builder. Removing one restores the normal fallback. Changes take effect on Save game details; cancel leaves saved logos unchanged.
 
 Images are kept with the league database, survive deployments and are included in normal SQLite backups. Replacing/removing a logo or deleting a manual game cleans up images that no other game references. No separate storage service is required.
+
+
+### Edit manual team rankings and records
+
+The add-game form and Edit game details include separate rankings and records for each team. Leave ranking blank for unranked, or enter a whole number from 1–999. Records use wins-losses or wins-losses-ties, such as 12-0 or 12-0-1; blank clears the record. Rankings/records can be corrected after kickoff without changing picks, scores or spreads. Game cards show manual rankings beyond 25, while Top 25 filters still require a rank of 1–25. League/conference labels remain visible when a record is set.

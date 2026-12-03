@@ -1,0 +1,28 @@
+const vm=require('node:vm'),fs=require('node:fs'),assert=require('node:assert/strict');
+const elements=new Map(),storage=new Map(),calls=[];const el=s=>{if(!elements.has(s))elements.set(s,{innerHTML:'',textContent:'',style:{},value:'',hidden:false,disabled:false,addEventListener(type,fn){this[type]=fn},setAttribute(){},removeAttribute(){},showModal(){this.open=true},close(){this.open=false},focus(){},querySelectorAll:()=>[]});return elements.get(s)};
+let handler=async()=>({ok:false,status:401,json:async()=>({error:'Sign in required'})});
+const location={href:'https://4thandsoul.com/?season=2027&week=3#picks',search:'?season=2027&week=3',hash:'#picks'};
+const listeners={};
+const context={document:{documentElement:{dataset:{serverBacked:'true'}},querySelector:el,querySelectorAll:()=>[]},location,window:{addEventListener:(type,fn)=>listeners[type]=fn,history:{replaceState(_s,_t,path){const u=new URL(path,location.href);Object.assign(location,{href:u.href,search:u.search,hash:u.hash})}}},sessionStorage:{getItem:k=>storage.get(k)||null,setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)},localStorage:{getItem:()=>null},AbortController,setTimeout:()=>1,clearTimeout(){},setInterval(){},URL,Blob,console,fetch:async(url,options)=>{if(url==='/api/auth/providers')return response(200,{providers:[]});calls.push({url,options});return handler(url,options)}};
+const response=(status,data)=>({ok:status>=200&&status<300,status,json:async()=>JSON.parse(JSON.stringify(data))});
+vm.createContext(context);vm.runInContext(fs.readFileSync('dist/app.js','utf8'),context);const run=code=>vm.runInContext(code,context);
+const game={id:'g',away:'Away',home:'Home',spread:-3.5,status:'scheduled',included:true,kickoff:new Date(Date.now()+3600000).toISOString()};
+let state={user:{id:'me',name:'Me',role:'member',slateEmails:true},games:[game],picks:{},standings:[],members:[],seasons:[2027],slatePublication:{revision:'R'},notificationAdmin:null};
+(async()=>{
+ await new Promise(setImmediate);context.crypto=require('node:crypto').webcrypto;
+ state={...state,user:{...state.user,role:'admin'},games:[{...game,id:'manual',source:'manual',canEditManual:true,awayRank:125,homeRank:2,awayRecord:'12-0',homeRecord:'11-1-1',awayConference:'AHSAA 6A',homeConference:'AHSAA 6A'}]};
+ handler=async()=>response(200,state);await run('load()');run("location.hash='#admin';render();editManualGame(games[0])");
+ assert.match(el('#modalBody').innerHTML,/Away team ranking/);assert.match(el('#modalBody').innerHTML,/Home team record/);
+ assert.match(run('gameCard(games[0])'),/<sup>125<\/sup>/);assert.match(run('gameCard(games[0])'),/12-0/);assert.match(run('gameCard(games[0])'),/AHSAA 6A/);
+ run("slateFilters.ranking='both'");assert.equal(run('filteredSlateGames().length'),0);
+ run("games[0].homeRank=26;slateFilters.ranking='ranked'");assert.equal(run('filteredSlateGames().length'),0);run("slateFilters.ranking='all'");
+ el('#editManualKickoff').value=run('localKickoffValue(games[0].kickoff)');
+ el('#editManualAwayRank').value='1';el('#editManualHomeRank').value='';el('#editManualAwayRecord').value=' 13 – 0 ';el('#editManualHomeRecord').value='';
+ calls.length=0;handler=async(url,options)=>{if(url==='/api/admin/game/update'){const body=JSON.parse(options.body);assert.equal(body.awayRank,1);assert.equal(body.homeRank,null);assert.equal(body.awayRecord,'13-0');assert.equal(body.homeRecord,'');return response(200,{ok:true})}return response(200,state)};
+ await el('#manualDetailsForm').submit({preventDefault(){}});assert(calls.some(call=>call.url==='/api/admin/game/update'));
+ run('editManualGame(games[0])');el('#editManualAwayRank').value='0';calls.length=0;await el('#manualDetailsForm').submit({preventDefault(){}});assert.equal(calls.length,0);assert.match(el('#manualDetailsError').textContent,/Rankings/);
+ run('render()');el('#newManualAwayRank').value='3';el('#newManualHomeRank').value='2';el('#newManualAwayRecord').value='12-0';el('#newManualHomeRecord').value='11-1';el('#away').value='Auburn';el('#home').value='Thompson';el('#line').value='-7.5';el('#kickoff').value='2099-12-01T18:00';
+ handler=async(url,options)=>{if(url==='/api/admin/game'){const body=JSON.parse(options.body);assert.equal(body.game.awayRank,3);assert.equal(body.game.homeRecord,'11-1');return response(200,{ok:true})}return response(200,state)};
+ calls.length=0;await el('#addGame').click();assert(calls.some(call=>call.url==='/api/admin/game'));
+ console.log('Manual ranking/record display, Top 25 filters, clearing, validation and add/edit submissions passed');
+})().catch(error=>{console.error(error);process.exitCode=1});
