@@ -1,5 +1,5 @@
 """Saturday Club: portable WSGI application, SQLite persistence, public feed adapters."""
-import os, io, base64, warnings, json, sqlite3, hashlib, secrets, hmac, time, datetime, urllib.request, urllib.parse, threading, math
+import os, io, re, base64, warnings, json, sqlite3, hashlib, secrets, hmac, time, datetime, urllib.request, urllib.parse, threading, math
 from pathlib import Path
 from http.cookies import SimpleCookie
 from PIL import Image, UnidentifiedImageError
@@ -68,13 +68,26 @@ def is_manual_game(g):
     return g.get('source')=='manual' or (not g.get('source') and len(ident)==24 and all(char in '0123456789abcdef' for char in ident))
 MANUAL_DETAIL_LIMITS={'awayConference':120,'homeConference':120,'venue':200,'venueLocation':160}
 def manual_details(g):
-    return {key:g.get(key) or '' for key in ('kickoff',*MANUAL_DETAIL_LIMITS,'awayLogoId','homeLogoId')}
+    return {key:g.get(key) or '' for key in ('kickoff',*MANUAL_DETAIL_LIMITS,'awayLogoId','homeLogoId','awayRank','homeRank','awayRecord','homeRecord')}
 def validate_manual_details(data):
     details={}
     for key,maximum in MANUAL_DETAIL_LIMITS.items():
         value=data.get(key,'')
         if not isinstance(value,str) or len(value)>maximum or any(ord(char)<32 or ord(char)==127 for char in value):raise Problem('Enter valid league/conference and location text.')
         details[key]=value.strip()
+    for side in ('away','home'):
+        rank_key=side+'Rank';record_key=side+'Record'
+        if rank_key in data:
+            rank=data[rank_key]
+            if rank is None or rank=='':details[rank_key]=None
+            elif isinstance(rank,bool) or not isinstance(rank,int) or not 1<=rank<=999:raise Problem('Rankings must be whole numbers from 1 to 999, or blank for unranked.')
+            else:details[rank_key]=rank
+        if record_key in data:
+            value=data[record_key]
+            if not isinstance(value,str) or len(value)>40:raise Problem('Enter a record as wins-losses or wins-losses-ties, such as 12-0.')
+            value=re.sub(r'\s*[-–—]\s*','-',value.strip())
+            if value and not re.fullmatch(r'[0-9]{1,3}-[0-9]{1,3}(?:-[0-9]{1,3})?',value):raise Problem('Enter a record as wins-losses or wins-losses-ties, such as 12-0.')
+            details[record_key]=value
     return details
 def normalize_team_logo(value):
     if not isinstance(value,str) or not value.startswith('data:image/png;base64,') or len(value)>410000:raise Problem('Choose a PNG, JPEG or WebP image using the upload control.')
