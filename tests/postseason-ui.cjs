@@ -20,5 +20,34 @@ let state={user:{id:'me',name:'Me',role:'member',slateEmails:true},games:[game],
  run("location.hash='#standings';render()");assert.match(el('#app').innerHTML,/Bowls &amp; Playoff standings/);assert(!el('#app').innerHTML.includes('Week 19'));
  assert.equal(run("calendarPeriod(new Date('2027-01-10T18:00:00Z')).season"),2026);assert.equal(run("calendarPeriod(new Date('2026-12-15T18:00:00Z')).week"),19);
  assert.equal(run("periodLabel(12)"),'Week 12');
+ for(const [kind,value] of [['bowl',1.5],['cfp',2],['semifinal',2.5],['championship',3]]){
+   context.testGame={...game,postseasonRound:kind,status:'final',homeScore:28,awayScore:21};
+   assert.match(run("gradeLabel(testGame,'home')"),new RegExp('Covered · \\+'+value));
+   assert.match(run("livePickLabel(testGame,'home')"),new RegExp('Covering now · \\+'+value));
+   assert.match(run('gameCard(testGame)'),new RegExp(value+' pts'));
+ }
+ state={...state,championship:{game:{...game,id:'champ'},locked:false,prediction:null}};
+ await run('load()');run("location.hash='#picks';render()");
+ assert.match(el('#app').innerHTML,/National championship tiebreaker/);
+ el('#championshipPrediction').click();
+ assert.match(el('#modalBody').innerHTML,/Championship score prediction/);
+ el('#championshipaway').value='21';el('#championshiphome').value='28';
+ handler=async(url,options)=>{
+   if(url==='/api/championship-prediction'){
+     const data=JSON.parse(options.body);assert.deepEqual(data,{season:2026,week:19,gameId:'champ',awayScore:21,homeScore:28});
+     state.championship.prediction={awayScore:21,homeScore:28};return response(200,{ok:true});
+   }
+   return response(200,state);
+ };
+ await el('#championshipForm').onsubmit({preventDefault(){}});
+ assert.match(el('#app').innerHTML,/Your saved score: Away 21 – Home 28/);
+ assert.equal(el('#modal').open,false);
+ el('#championshipPrediction').click();handler=async()=>response(409,{error:'Championship predictions lock at kickoff.'});
+ await el('#championshipForm').onsubmit({preventDefault(){}});
+ assert.match(el('#championshipError').textContent,/lock at kickoff/);assert.equal(el('#saveChampionship').disabled,false);
+ state.championship.locked=true;handler=async()=>response(200,state);await run('load()');
+ assert.match(el('#app').innerHTML,/Prediction locked/);assert(!el('#app').innerHTML.includes('id="championshipPrediction"'));
+ assert.match(run("tiebreakLabel({tiebreakError:0})"),/score error: 0/);
+ assert.match(run("tiebreakLabel({tiebreakError:null})"),/No prediction/);
  console.log('Postseason selection, links, labels, sync request and calendar fallback passed');
 })().catch(error=>{console.error(error);process.exitCode=1});
