@@ -6,7 +6,7 @@ College football against-the-spread pick’em for a group of friends. Includes a
 
 The published Sites version is a **static interactive preview**. Sample games, odds, scores, member records, and season history are explicitly labeled. Its picks and admin changes persist only in the current browser. It is not a shared live league.
 
-Running the included Python server switches the same interface to authenticated shared mode. It starts with an empty league and no fabricated results. Use the admin account to sync games, select the weekly slate, and generate single-use invitation codes. Friends register using those codes; users cannot self-assign the admin role. This release supports one league with independent competitions by season and week (regular-season weeks 1–18).
+Running the included Python server switches the same interface to authenticated shared mode. It starts with an empty league and no fabricated results. Use the admin account to sync games, select the weekly slate, and generate single-use invitation codes. Friends register using those codes; users cannot self-assign the admin role. This release supports one league with independent competitions by season and week (regular-season weeks 1–18 plus a separate Bowls & Playoff slate).
 
 ## Run locally
 
@@ -54,7 +54,7 @@ Encrypt and store backups outside the instance. Test a restore before relying on
 - The background worker polls selected weeks about every 15 seconds near game day. Visible browser tabs refresh the leaderboard every 5 seconds, including while picks or a commissioner slate are being edited. Unsaved selections are merged with server updates; started games always use the saved server-side pick. Feed failures retain the last known results and update time, and a feed without a successful check for 60 seconds is labeled delayed. Admin sync is rate-limited to once per 12 seconds per week. The optional betting feed is cached for 10 minutes independently of the score refresh, and published spreads stay fixed unless a commissioner explicitly corrects them before kickoff. No simulated live updates are used in shared mode.
 - Lines freeze when a game is first included. Feed refreshes do not change a published line. Commissioners can explicitly correct it before kickoff using Edit beside the spread, with a scoring-impact confirmation and a visible correction notice. Picks and spreads lock on the server at kickoff. A game with picks cannot be removed. If no spread is available, the commissioner must enter a line before selecting it.
 - Cover: 1 point. Push: 0.5. Miss or no pick: 0. Final games are graded dynamically, so score corrections update standings. Canceled/postponed games are void (0 points). Commissioners can use Set result to grade a manually added game or correct a result. Feed-backed games may be overwritten by a subsequent sync. Ties share a rank. Missed picks earn 0 but are not recorded as losses in W–L–P.
-- Seasons are retained independently. The UI initially lists 2024–2026. Use Commissioner tools → Season & week → Open season to manage any new season from 2000–2100. Seasons with saved games appear automatically in the season selector and archive. Postseason and multiple independent friend groups are not included.
+- Seasons are retained independently. The UI initially lists 2024–2026. Use Commissioner tools → Season & week → Open season to manage any new season from 2000–2100. Seasons with saved games appear automatically in the season selector and archive. Postseason uses the separate Bowls & Playoff selection. Multiple independent friend groups are not included.
 
 ## Security and operation
 
@@ -169,7 +169,7 @@ Select the season/week in **Commissioner tools → Pick submissions** to see act
 
 ## Default season and week
 
-Opening the site without a season/week link selects ESPN's current college-football regular-season context instead of a fixed sample week. The server caches this public context for 15 minutes. If the provider is unavailable, the calendar fallback rolls weeks over on Tuesday in America/Chicago, with Week 1 starting 13 days before Labor Day. Preseason defaults to Week 1; postseason remains at the last supported regular-season week (18). January belongs to the previous season. Explicit season/week links, manual navigation, and the selected week through social sign-in are preserved. The static sample preview retains its labeled example week. This selection does not publish games or change saved picks.
+Opening the site without a season/week link selects ESPN's current college-football regular-season context instead of a fixed sample week. The server caches this public context for 15 minutes. If the provider is unavailable, the calendar fallback rolls weeks over on Tuesday in America/Chicago, with Week 1 starting 13 days before Labor Day. Preseason defaults to Week 1; postseason opens the Bowls & Playoff slate. January belongs to the previous season. Explicit season/week links, manual navigation, and the selected week through social sign-in are preserved. The static sample preview retains its labeled example week. This selection does not publish games or change saved picks.
 
 
 ## Weekly and overall standings
@@ -206,3 +206,10 @@ Images are kept with the league database, survive deployments and are included i
 ### Edit manual team rankings and records
 
 The add-game form and Edit game details include separate rankings and records for each team. Leave ranking blank for unranked, or enter a whole number from 1–999. Records use wins-losses or wins-losses-ties, such as 12-0 or 12-0-1; blank clears the record. Rankings/records can be corrected after kickoff without changing picks, scores or spreads. Game cards show manual rankings beyond 25, while Top 25 filters still require a rank of 1–25. League/conference labels remain visible when a record is set.
+
+
+## Bowl and playoff games
+
+Choose **Bowls & Playoff** in the week picker, then **Refresh games** in Commissioner tools. This loads ESPN postseason bowls and CFP sections together, including January games belonging to the selected season, without putting them into a regular-season week. Select games, supply any missing spreads, and publish as usual. Future matchups/lines may be unavailable until the provider supplies them; refreshing adds updates.
+
+The postseason slate uses period 19 internally for links and storage. Existing regular-season weeks, picks and scores retain their original keys. Postseason points count toward overall season standings and its separate period standings. Live score polling, lock times, saved picks and published spreads use the existing rules. Current-season navigation recognizes postseason; the calendar fallback uses December 15 through January when ESPN is unavailable.

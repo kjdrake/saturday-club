@@ -17,7 +17,7 @@ vm.createContext(context);vm.runInContext(fs.readFileSync('dist/app.js','utf8'),
    ['2026-09-01T18:00:00Z',{season:2026,week:2}],
    ['2026-11-24T05:59:00Z',{season:2026,week:13}],
    ['2026-11-24T06:00:00Z',{season:2026,week:14}],
-   ['2027-01-10T18:00:00Z',{season:2026,week:18}],
+   ['2027-01-10T18:00:00Z',{season:2026,week:19}],
    ['2027-03-01T18:00:00Z',{season:2027,week:1}]]){
    assert.deepEqual(JSON.parse(run('JSON.stringify(calendarPeriod(new Date('+JSON.stringify(date)+')))')),expected);
  }

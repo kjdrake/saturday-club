@@ -92,6 +92,13 @@ const {chromium}=require('playwright');
     }
    }
   }
+  await page.setViewportSize({width:393,height:900});
+  await page.evaluate(()=>{season=2026;week=19;location.hash='#picks';render()});
+  await page.locator('#weekPicker').click();await page.locator('[data-week="19"]').waitFor({state:'visible'});
+  assert.equal(await page.locator('#modal').evaluate(el=>el.scrollWidth>el.clientWidth+1),false,'Postseason picker must fit phones');
+  await page.locator('#closeModal').click();await page.evaluate(()=>{location.hash='#standings';render()});
+  assert((await page.locator('#app').innerText()).includes('Bowls & Playoff'));
+  assert(!(await page.locator('#app').innerText()).includes('Week 19'));
   console.log('Standings layout fits 320–1440px in live and final modes, including long names.');
  }finally{if(browser)await browser.close();await new Promise(resolve=>server.close(resolve))}
 })().catch(error=>{console.error(error);process.exitCode=1});

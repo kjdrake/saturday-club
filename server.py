@@ -250,6 +250,28 @@ def feed_score(value):
         score=int(value)
         return score if score>=0 else None
     except (TypeError,ValueError,OverflowError):return None
+POSTSEASON_WEEK=19
+def schedule_feed(season,week):
+    base='https://site.api.espn.com/apis/site/v2/sports/football/college-football/scoreboard'
+    if week!=POSTSEASON_WEEK:return fetch_json(f'{base}?groups=80&limit=100&dates={season}&seasontype=2&week={week}')
+    first=fetch_json(f'{base}?groups=80&limit=1000&dates={season}&seasontype=3&week=1')
+    periods={1};has_calendar=False # ESPN lists ordinary bowls and the CFP separately.
+    for league in first.get('leagues',[]):
+        for section in league.get('calendar',[]):
+            if isinstance(section,dict) and str(section.get('value'))=='3':
+                has_calendar=True
+                for entry in section.get('entries',[]):
+                    try:number=int(entry['value'])
+                    except (KeyError,ValueError,TypeError):continue
+                    if 1<=number<=999:periods.add(number)
+    if not has_calendar:periods.add(999)
+    events={str(event['id']):event for event in first.get('events',[])}
+    # Fetch every provider postseason section before writing, so partial failures retain saved state.
+    for number in sorted(periods-{1}):
+        feed=fetch_json(f'{base}?groups=80&limit=1000&dates={season}&seasontype=3&week={number}')
+        for event in feed.get('events',[]):events[str(event['id'])]=event
+    return {**first,'events':list(events.values())}
+
 _sync_lock=threading.Lock()
 def sync_feed(season,week):
     if not _sync_lock.acquire(blocking=False):return 'A feed sync is already in progress.'
@@ -257,7 +279,7 @@ def sync_feed(season,week):
         with db() as c:
             last=c.execute('SELECT value FROM meta WHERE key=?',(f'sync-{season}-{week}',)).fetchone()
             if last and time.time()-float(last['value'])<12:return 'Feed was refreshed less than 12 seconds ago.'
-        feed=fetch_json(f'https://site.api.espn.com/apis/site/v2/sports/football/college-football/scoreboard?groups=80&limit=100&dates={season}&seasontype=2&week={week}')
+        feed=schedule_feed(season,week)
         feed_checked_at=now_iso()
         parsed=[]
         for e in feed.get('events',[]):
@@ -271,7 +293,7 @@ def sync_feed(season,week):
             g={'id':e['id'],'kickoff':e['date'],'status':status,'period':e['status'].get('type',{}).get('shortDetail',''),'included':False,'spread':line,'bookmaker':odd.get('provider',{}).get('name','ESPN public odds'),'network':', '.join(n for b in comp.get('broadcasts',[]) for n in b.get('names',[]))}
             g.update(feed_game_details(e,comp,teams,feed_checked_at))
             for side,t in teams.items():
-                g[side+'ConferenceId']=str(t['team'].get('conferenceId',''));g[side+'Conference']=CONFERENCES.get(g[side+'ConferenceId'],'Other / unknown');g[side]=t['team']['displayName'];g[side+'Abbr']=t['team']['abbreviation'];g[side+'Id']=t['team']['id'];g[side+'Score']=feed_score(t.get('score'));g[side+'Rank']=t.get('curatedRank',{}).get('current');g[side+'Record']=next((r.get('summary','') for r in t.get('records',[]) if r.get('type')=='total'),'')
+                g[side+'ConferenceId']=str(t['team'].get('conferenceId',''));g[side+'Conference']=CONFERENCES.get(g[side+'ConferenceId'],'Other / unknown');g[side]=t['team'].get('displayName','TBD');g[side+'Abbr']=t['team'].get('abbreviation','TBD');g[side+'Id']=t['team'].get('id');g[side+'Score']=feed_score(t.get('score'));g[side+'Rank']=t.get('curatedRank',{}).get('current');g[side+'Record']=next((r.get('summary','') for r in t.get('records',[]) if r.get('type')=='total'),'')
                 if g[side+'Rank'] and g[side+'Rank']>25:g[side+'Rank']=None
             parsed.append(g)
         warning=''
@@ -315,11 +337,12 @@ def session_cookie(c, uid, headers):
     headers.append(('Set-Cookie',f'sc_session={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=604800'+('; Secure' if SECURE else '')))
 
 def calendar_period(today=None):
-    """Regular-season weeks roll over Tuesday, in US Central time."""
+    """Calendar fallback; postseason occupies its own slate in December/January."""
     if today is None:
         from zoneinfo import ZoneInfo
         today=datetime.datetime.now(ZoneInfo('America/Chicago')).date()
     season=today.year-1 if today.month==1 else today.year
+    if today.month==1 or (today.month==12 and today.day>=15):return {'season':season,'week':POSTSEASON_WEEK}
     labor_day=datetime.date(season,9,1)
     labor_day+=datetime.timedelta(days=(-labor_day.weekday())%7)
     start=labor_day-datetime.timedelta(days=13)
@@ -339,8 +362,8 @@ def current_period():
             feed=fetch_json('https://site.api.espn.com/apis/site/v2/sports/football/college-football/scoreboard?groups=80&limit=1')
             year=int(feed['season']['year'])
             kind=int(feed['season']['type'])
-            number=int(feed['week']['number']) if kind==2 else (1 if kind==1 else 18)
-            if not (2000<=year<=2100 and kind in (1,2,3) and 1<=number<=18):raise ValueError()
+            number=int(feed['week']['number']) if kind==2 else (1 if kind==1 else POSTSEASON_WEEK)
+            if not (2000<=year<=2100 and kind in (1,2,3) and 1<=number<=POSTSEASON_WEEK):raise ValueError()
             result={'season':year,'week':number}
         except Exception:
             pass # A provider failure must not prevent opening the league.
@@ -616,7 +639,7 @@ def application(environ,start_response):
                             base=invitations.public_url()
                             if not base:raise Problem('The site URL is not configured. Ask the site operator to set APP_URL.',503)
                             link=f"{base}/?season={season}&week={week}#picks"
-                            message=f"Saturday Club: Week {week} picks are ready! {link} Sign in, choose teams, then tap Save picks. Look for All picks saved. Each game locks at kickoff. To opt out of future reminders, turn off texts in Account > Notification preferences."
+                            message=f"Saturday Club: {notifications.period_label(week)} picks are ready! {link} Sign in, choose teams, then tap Save picks. Look for All picks saved. Each game locks at kickoff. To opt out of future reminders, turn off texts in Account > Notification preferences."
                             result={'smsUrl':'sms:'+recipient['phone']+'?body='+urllib.parse.quote(message,safe='')}
                         else:result={'recipients':[{'id':r['id'],'name':r['name']} for r in recipients]}
                     elif route=='admin/slate/notify':
@@ -658,7 +681,7 @@ def application(environ,start_response):
 def period(data):
     try:season=int(data.get('season',2026));week=int(data.get('week',12))
     except (ValueError,TypeError):raise Problem('Invalid season or week')
-    if not (2000<=season<=2100 and 1<=week<=18):raise Problem('Season or week is out of range')
+    if not (2000<=season<=2100 and 1<=week<=POSTSEASON_WEEK):raise Problem('Season or week is out of range')
     return season,week
 def validate_game(g):
     if not g.get('away') or not g.get('home') or isinstance(g.get('spread'),bool) or not isinstance(g.get('spread'),(float,int)) or not math.isfinite(g['spread']) or abs(g['spread'])>100 or kickoff(g)<=time.time():raise Problem('Teams, a valid spread, and a future kickoff are required')
