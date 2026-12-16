@@ -1,3 +1,5 @@
+def period_label(week):return 'Bowls & Playoff' if int(week)==19 else f'Week {week}'
+
 """Durable, commissioner-triggered slate emails; recipients never share an email."""
 import hashlib
 import json
@@ -84,7 +86,7 @@ def retry(c,season,week,current):
 
 def email_text(notice,name):
     link=invitations.public_url()+'/?season='+str(notice['season'])+'&week='+str(notice['week'])+'#picks'
-    return (f"Hi {name},\n\nWeek {notice['week']} of the {notice['season']} Saturday Club season is ready! "
+    return (f"Hi {name},\n\n{period_label(notice['week'])} of the {notice['season']} Saturday Club season is ready! "
             f"Your commissioner published {notice['game_count']} games.\n\nOpen your week's picks:\n{link}\n\n"
             "HOW TO MAKE AND SAVE YOUR PICKS\n"
             "1. Sign in with your existing league account. Returning members do not need another invitation.\n"
@@ -117,7 +119,7 @@ def process_one(database):
         member=dict(member)
         c.execute("UPDATE slate_deliveries SET status='sending',attempts=attempts+1,updated=? WHERE notice_id=? AND user_id=?",(now,item['notice_id'],item['user_id']))
     try:
-        invitations.send_message(member['email'],f"Saturday Club: Week {item['week']} picks are ready",email_text(item,member['name']))
+        invitations.send_message(member['email'],f"Saturday Club: {period_label(item['week'])} picks are ready",email_text(item,member['name']))
         status='sent'
     except Exception:
         status='failed'  # Do not log recipient, provider response or credentials.

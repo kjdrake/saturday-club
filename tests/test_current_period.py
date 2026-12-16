@@ -15,7 +15,7 @@ class CurrentPeriodTests(unittest.TestCase):
     def test_calendar_rollover_and_offseason(self):
         cases=[((2026,8,31),(2026,1)),((2026,9,1),(2026,2)),
                ((2026,11,23),(2026,13)),((2026,11,24),(2026,14)),
-               ((2027,1,10),(2026,18)),((2027,3,1),(2027,1))]
+               ((2027,1,10),(2026,19)),((2027,3,1),(2027,1))]
         for date,expected in cases:
             with self.subTest(date=date):
                 self.assertEqual(server.calendar_period(datetime.date(*date)),dict(zip(('season','week'),expected)))
@@ -34,7 +34,7 @@ class CurrentPeriodTests(unittest.TestCase):
                 self.assertEqual(server.current_period(),fallback)
 
     def test_preseason_and_postseason(self):
-        for kind,week in [(1,1),(3,18)]:
+        for kind,week in [(1,1),(3,19)]:
             server._current_period_cache=None
             with patch.object(server,'fetch_json',return_value={'season':{'year':2026,'type':kind}}):
                 self.assertEqual(server.current_period(),{'season':2026,'week':week})

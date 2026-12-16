@@ -92,6 +92,23 @@ const {chromium}=require('playwright');
     }
    }
   }
+  await page.setViewportSize({width:393,height:900});
+  await page.evaluate(()=>{season=2026;week=19;location.hash='#picks';render()});
+  await page.locator('#weekPicker').click();await page.locator('[data-week="19"]').waitFor({state:'visible'});
+  assert.equal(await page.locator('#modal').evaluate(el=>el.scrollWidth>el.clientWidth+1),false,'Postseason picker must fit phones');
+  await page.locator('#closeModal').click();await page.evaluate(()=>{location.hash='#standings';render()});
+  assert((await page.locator('#app').innerText()).includes('Bowls & Playoff'));
+  assert(!(await page.locator('#app').innerText()).includes('Week 19'));
+  await page.evaluate(()=>{championship={game:{id:'champ',away:'Nebraska Cornhuskers',home:'Texas A&M Aggies',status:'scheduled',kickoff:'2099-01-01T18:00Z'},locked:false,prediction:{awayScore:21,homeScore:28}};games=games.map(game=>({...game,postseasonRound:'semifinal'}));location.hash='#picks';render()});
+  await page.locator('#championshipPrediction').click();assert(await page.locator('#championshipForm').isVisible());
+  await page.locator('#championshipaway').fill('24');await page.locator('#championshiphome').fill('31');
+  assert.equal(await page.locator('#modal').evaluate(el=>el.scrollWidth>el.clientWidth+1),false,'Championship score form must fit phones');
+  await page.screenshot({path:'layout-screenshots/championship-prediction-mobile.png'});
+  await page.locator('#closeModal').click();
+  await page.evaluate(()=>{location.hash='#admin';render()});
+  const round=page.locator('[data-postseason-round="manual"]');await round.selectOption('championship');
+  assert.equal(await page.locator('[data-postseason-round="manual"]').inputValue(),'championship');
+  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>document.documentElement.clientWidth+1),false,'Postseason round controls must fit phones');
   console.log('Standings layout fits 320–1440px in live and final modes, including long names.');
  }finally{if(browser)await browser.close();await new Promise(resolve=>server.close(resolve))}
 })().catch(error=>{console.error(error);process.exitCode=1});

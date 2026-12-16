@@ -20,6 +20,7 @@ CREATE TABLE IF NOT EXISTS games(id TEXT NOT NULL,season INTEGER NOT NULL,week I
 CREATE TABLE IF NOT EXISTS team_logos(id TEXT PRIMARY KEY,png BLOB NOT NULL);
 CREATE TABLE IF NOT EXISTS picks(user_id TEXT NOT NULL,game_id TEXT NOT NULL,season INTEGER NOT NULL,week INTEGER NOT NULL,side TEXT NOT NULL,PRIMARY KEY(user_id,game_id,season,week));
 CREATE TABLE IF NOT EXISTS pick_submissions(user_id TEXT NOT NULL,season INTEGER NOT NULL,week INTEGER NOT NULL,saved_at REAL NOT NULL,PRIMARY KEY(user_id,season,week));
+CREATE TABLE IF NOT EXISTS championship_predictions(user_id TEXT NOT NULL,season INTEGER NOT NULL,game_id TEXT NOT NULL,away_score INTEGER NOT NULL,home_score INTEGER NOT NULL,PRIMARY KEY(user_id,season,game_id));
 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY,value TEXT);
 '''
 def db():
@@ -123,7 +124,12 @@ def prune_team_logos(c,ids):
 
 def manual_live_snapshot(g):
     return {key:g.get(key) for key in ('status','awayScore','homeScore','manualQuarter','clock','manualUpdatedAt')}
-def put_game(c,g,season,week):c.execute('INSERT OR REPLACE INTO games VALUES(?,?,?,?)',(g['id'],season,week,json.dumps(g)))
+def put_game(c,g,season,week):
+    if week==POSTSEASON_WEEK:
+        g.setdefault('postseasonRound','bowl')
+        if not isinstance(g['postseasonRound'],str) or g['postseasonRound'] not in POSTSEASON_VALUES:raise Problem('Choose a valid postseason round.')
+    else:g.pop('postseasonRound',None)
+    c.execute('INSERT OR REPLACE INTO games VALUES(?,?,?,?)',(g['id'],season,week,json.dumps(g)))
 def revealed_game_picks(c,games,season,week,at=None):
     # Disclose only published games that have actually reached their lock time.
     # A canceled future game or a missing kickoff must not reveal upcoming picks.
@@ -147,12 +153,36 @@ def points(g,side,include_live=False):
     if g.get('homeScore') is None or g.get('awayScore') is None:return None
     margin=g['homeScore']+g['spread']-g['awayScore']
     return .5 if margin==0 else int((side=='home' and margin>0)or(side=='away' and margin<0))
+POSTSEASON_VALUES={'bowl':1.5,'cfp':2,'semifinal':2.5,'championship':3}
+def game_value(game):return POSTSEASON_VALUES.get(game.get('postseasonRound'),1)
+def awarded_points(game,grade):return game_value(game) if grade==1 else grade
+
+def postseason_round(event):
+    comp=event.get('competitions',[{}])[0]
+    title=' '.join(str(n.get('headline','')) for n in comp.get('notes',[])).casefold()
+    if 'national championship' in title:return 'championship'
+    if 'semifinal' in title or 'semi-final' in title:return 'semifinal'
+    if 'college football playoff' in title or event.get('_cfp'):return 'cfp'
+    return 'bowl'
+
+def championship_game(c,season):
+    games=[g for g in game_rows(c,season,POSTSEASON_WEEK) if g.get('included') and g.get('postseasonRound')=='championship' and g.get('status')!='void']
+    return games[0] if len(games)==1 else None
+
+def championship_state(c,season,uid):
+    game=championship_game(c,season)
+    if not game:return None
+    own=c.execute('SELECT away_score,home_score FROM championship_predictions WHERE user_id=? AND season=? AND game_id=?',(uid,season,game['id'])).fetchone()
+    return {'game':{k:game.get(k) for k in ('id','home','away','kickoff','status','homeScore','awayScore')},'locked':locked(game),'prediction':{'awayScore':own['away_score'],'homeScore':own['home_score']} if own else None}
+
 def ranked(rows,key):
-    ordered=sorted(rows,key=lambda row:(-row[key],row['name'].casefold(),row['id']))
+    def tie(row):return row.get('tiebreakError') if row.get('tiebreakError') is not None else float('inf')
+    ordered=sorted(rows,key=lambda row:(-row[key],tie(row),row['name'].casefold(),row['id']))
     previous=None;rank=0
     for index,row in enumerate(ordered,1):
-        if row[key]!=previous:rank=index
-        row['rank']=rank;previous=row[key]
+        value=(row[key],tie(row))
+        if value!=previous:rank=index
+        row['rank']=rank;previous=value
     return ordered
 def standings(c,season,include_live=False,week=None):
     # Optional week limits both saved games and picks to the same period.
@@ -166,15 +196,21 @@ def standings(c,season,include_live=False,week=None):
         if row is None:continue
         score=points(game,pick['side'])
         if score is not None:
-            row['points']+=score;row['wins' if score==1 else 'pushes' if score==.5 else 'losses']+=1
+            row['points']+=awarded_points(game,score);row['wins' if score==1 else 'pushes' if score==.5 else 'losses']+=1
         elif game.get('status')=='live':
             projected=points(game,pick['side'],include_live=True)
             if projected is not None:
-                item=live[pick['user_id']];item['livePoints']+=projected;item['livePicks']+=1
+                item=live[pick['user_id']];item['livePoints']+=awarded_points(game,projected);item['livePicks']+=1
                 item['liveWins' if projected==1 else 'livePushes' if projected==.5 else 'liveLosses']+=1
     for row in rows.values():
         decided=row['wins']+row['losses']
         row['winPercentage']=round(100*row['wins']/decided,1) if decided else None
+    champ=championship_game(c,season) if week in (None,POSTSEASON_WEEK) else None
+    if champ and champ.get('status')=='final' and all(isinstance(champ.get(side+'Score'),int) for side in ('away','home')):
+        predictions={p['user_id']:p for p in c.execute('SELECT * FROM championship_predictions WHERE season=? AND game_id=?',(season,champ['id']))}
+        for uid,row in rows.items():
+            prediction=predictions.get(uid)
+            row['tiebreakError']=abs(prediction['away_score']-champ['awayScore'])+abs(prediction['home_score']-champ['homeScore']) if prediction else None
     official=ranked(list(rows.values()),'points')
     if not include_live:return official
     projections=[{**row,**live[row['id']],'officialRank':row['rank'],'projectedPoints':row['points']+live[row['id']]['livePoints']} for row in official]
@@ -250,6 +286,30 @@ def feed_score(value):
         score=int(value)
         return score if score>=0 else None
     except (TypeError,ValueError,OverflowError):return None
+POSTSEASON_WEEK=19
+def schedule_feed(season,week):
+    base='https://site.api.espn.com/apis/site/v2/sports/football/college-football/scoreboard'
+    if week!=POSTSEASON_WEEK:return fetch_json(f'{base}?groups=80&limit=100&dates={season}&seasontype=2&week={week}')
+    first=fetch_json(f'{base}?groups=80&limit=1000&dates={season}&seasontype=3&week=1')
+    periods={1};has_calendar=False # ESPN lists ordinary bowls and the CFP separately.
+    for league in first.get('leagues',[]):
+        for section in league.get('calendar',[]):
+            if isinstance(section,dict) and str(section.get('value'))=='3':
+                has_calendar=True
+                for entry in section.get('entries',[]):
+                    try:number=int(entry['value'])
+                    except (KeyError,ValueError,TypeError):continue
+                    if 1<=number<=999:periods.add(number)
+    if not has_calendar:periods.add(999)
+    events={str(event['id']):event for event in first.get('events',[])}
+    # Fetch every provider postseason section before writing, so partial failures retain saved state.
+    for number in sorted(periods-{1}):
+        feed=fetch_json(f'{base}?groups=80&limit=1000&dates={season}&seasontype=3&week={number}')
+        for event in feed.get('events',[]):
+            if number==999:event={**event,'_cfp':True}
+            events[str(event['id'])]=event
+    return {**first,'events':list(events.values())}
+
 _sync_lock=threading.Lock()
 def sync_feed(season,week):
     if not _sync_lock.acquire(blocking=False):return 'A feed sync is already in progress.'
@@ -257,7 +317,7 @@ def sync_feed(season,week):
         with db() as c:
             last=c.execute('SELECT value FROM meta WHERE key=?',(f'sync-{season}-{week}',)).fetchone()
             if last and time.time()-float(last['value'])<12:return 'Feed was refreshed less than 12 seconds ago.'
-        feed=fetch_json(f'https://site.api.espn.com/apis/site/v2/sports/football/college-football/scoreboard?groups=80&limit=100&dates={season}&seasontype=2&week={week}')
+        feed=schedule_feed(season,week)
         feed_checked_at=now_iso()
         parsed=[]
         for e in feed.get('events',[]):
@@ -269,9 +329,10 @@ def sync_feed(season,week):
             if line is not None:
                 line=abs(float(line));line=-line if detail.startswith(teams['home']['team'].get('abbreviation','!')) else line
             g={'id':e['id'],'kickoff':e['date'],'status':status,'period':e['status'].get('type',{}).get('shortDetail',''),'included':False,'spread':line,'bookmaker':odd.get('provider',{}).get('name','ESPN public odds'),'network':', '.join(n for b in comp.get('broadcasts',[]) for n in b.get('names',[]))}
+            if week==POSTSEASON_WEEK:g['postseasonRound']=postseason_round(e)
             g.update(feed_game_details(e,comp,teams,feed_checked_at))
             for side,t in teams.items():
-                g[side+'ConferenceId']=str(t['team'].get('conferenceId',''));g[side+'Conference']=CONFERENCES.get(g[side+'ConferenceId'],'Other / unknown');g[side]=t['team']['displayName'];g[side+'Abbr']=t['team']['abbreviation'];g[side+'Id']=t['team']['id'];g[side+'Score']=feed_score(t.get('score'));g[side+'Rank']=t.get('curatedRank',{}).get('current');g[side+'Record']=next((r.get('summary','') for r in t.get('records',[]) if r.get('type')=='total'),'')
+                g[side+'ConferenceId']=str(t['team'].get('conferenceId',''));g[side+'Conference']=CONFERENCES.get(g[side+'ConferenceId'],'Other / unknown');g[side]=t['team'].get('displayName','TBD');g[side+'Abbr']=t['team'].get('abbreviation','TBD');g[side+'Id']=t['team'].get('id');g[side+'Score']=feed_score(t.get('score'));g[side+'Rank']=t.get('curatedRank',{}).get('current');g[side+'Record']=next((r.get('summary','') for r in t.get('records',[]) if r.get('type')=='total'),'')
                 if g[side+'Rank'] and g[side+'Rank']>25:g[side+'Rank']=None
             parsed.append(g)
         warning=''
@@ -291,6 +352,7 @@ def sync_feed(season,week):
             for g in parsed:
                 if g['id'] in old:
                     previous=old[g['id']];g['included']=previous.get('included',False)
+                    if previous.get('postseasonRound') and (g['included'] or locked(previous)):g['postseasonRound']=previous['postseasonRound']
                     if previous.get('spreadHistory'):g['spreadHistory']=previous['spreadHistory']
                     if g['included'] or locked(previous):g['spread']=previous.get('spread');g['bookmaker']=previous.get('bookmaker','Commissioner')
                 put_game(c,g,season,week)
@@ -315,11 +377,12 @@ def session_cookie(c, uid, headers):
     headers.append(('Set-Cookie',f'sc_session={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=604800'+('; Secure' if SECURE else '')))
 
 def calendar_period(today=None):
-    """Regular-season weeks roll over Tuesday, in US Central time."""
+    """Calendar fallback; postseason occupies its own slate in December/January."""
     if today is None:
         from zoneinfo import ZoneInfo
         today=datetime.datetime.now(ZoneInfo('America/Chicago')).date()
     season=today.year-1 if today.month==1 else today.year
+    if today.month==1 or (today.month==12 and today.day>=15):return {'season':season,'week':POSTSEASON_WEEK}
     labor_day=datetime.date(season,9,1)
     labor_day+=datetime.timedelta(days=(-labor_day.weekday())%7)
     start=labor_day-datetime.timedelta(days=13)
@@ -339,8 +402,8 @@ def current_period():
             feed=fetch_json('https://site.api.espn.com/apis/site/v2/sports/football/college-football/scoreboard?groups=80&limit=1')
             year=int(feed['season']['year'])
             kind=int(feed['season']['type'])
-            number=int(feed['week']['number']) if kind==2 else (1 if kind==1 else 18)
-            if not (2000<=year<=2100 and kind in (1,2,3) and 1<=number<=18):raise ValueError()
+            number=int(feed['week']['number']) if kind==2 else (1 if kind==1 else POSTSEASON_WEEK)
+            if not (2000<=year<=2100 and kind in (1,2,3) and 1<=number<=POSTSEASON_WEEK):raise ValueError()
             result={'season':year,'week':number}
         except Exception:
             pass # A provider failure must not prevent opening the league.
@@ -457,7 +520,7 @@ def application(environ,start_response):
                     last=c.execute('SELECT value FROM meta WHERE key=?',(f'last-{season}-{week}',)).fetchone()
                     official,live_board=standings(c,season,include_live=True)
                     weekly,weekly_live=standings(c,season,include_live=True,week=week)
-                    result={'weeklyStandings':weekly,'weeklyLiveStandings':weekly_live,'pickSubmissions':weekly_pick_status(c,state_games,season,week) if user['role']=='admin' else None,'slatePublication':notifications.publication(c,season,week),'notificationAdmin':notifications.admin_state(c,state_games,season,week,kickoff) if user['role']=='admin' else None,'lockedPicks':revealed_game_picks(c,state_games,season,week),'liveStandings':live_board,'seasons':[r[0] for r in c.execute('SELECT DISTINCT season FROM games ORDER BY season DESC')],'user':{**{k:user[k] for k in ('id','name','role')},'slateEmails':notifications.opted_in(c,user['id']),**notifications.text_preference(c,user['id'])},'games':state_games,'picks':{p['game_id']:p['side'] for p in c.execute('SELECT * FROM picks WHERE user_id=? AND season=? AND week=?',(user['id'],season,week))},'standings':official,'members':[dict(m) for m in c.execute('SELECT id,name,role,active FROM users')] if user['role']=='admin' else [],'lastSync':last['value'] if last else None}
+                    result={'championship':championship_state(c,season,user['id']),'weeklyStandings':weekly,'weeklyLiveStandings':weekly_live,'pickSubmissions':weekly_pick_status(c,state_games,season,week) if user['role']=='admin' else None,'slatePublication':notifications.publication(c,season,week),'notificationAdmin':notifications.admin_state(c,state_games,season,week,kickoff) if user['role']=='admin' else None,'lockedPicks':revealed_game_picks(c,state_games,season,week),'liveStandings':live_board,'seasons':[r[0] for r in c.execute('SELECT DISTINCT season FROM games ORDER BY season DESC')],'user':{**{k:user[k] for k in ('id','name','role')},'slateEmails':notifications.opted_in(c,user['id']),**notifications.text_preference(c,user['id'])},'games':state_games,'picks':{p['game_id']:p['side'] for p in c.execute('SELECT * FROM picks WHERE user_id=? AND season=? AND week=?',(user['id'],season,week))},'standings':official,'members':[dict(m) for m in c.execute('SELECT id,name,role,active FROM users')] if user['role']=='admin' else [],'lastSync':last['value'] if last else None}
                 elif route=='profile/notifications' and method=='POST':
                     enabled=data.get('slateEmails')
                     if not isinstance(enabled,bool):raise Problem('Choose whether to receive slate emails.')
@@ -479,6 +542,14 @@ def application(environ,start_response):
                     if not 1<=len(name)<=80 or not any(char.isprintable() and not char.isspace() for char in name):raise Problem('Your display name must be 1 to 80 visible characters.')
                     c.execute('UPDATE users SET name=? WHERE id=?',(name,user['id']))
                     result={'ok':True,'user':{'id':user['id'],'name':name,'role':user['role']}}
+                elif route=='championship-prediction' and method=='POST':
+                    season,week=period(data);c.execute('BEGIN IMMEDIATE');game=championship_game(c,season)
+                    if not game or data.get('gameId')!=game['id']:raise Problem('The championship game changed. Refresh and try again.',409)
+                    if locked(game):raise Problem('Championship predictions lock at kickoff.',409)
+                    scores=[data.get(side+'Score') for side in ('away','home')]
+                    if any(type(score) is not int or not 0<=score<=200 for score in scores):raise Problem('Enter whole-number scores from 0 to 200 for both teams.')
+                    c.execute('INSERT OR REPLACE INTO championship_predictions VALUES(?,?,?,?,?)',(user['id'],season,game['id'],*scores))
+                    result={'ok':True}
                 elif route=='picks' and method=='POST':
                     season,week=period(data);submitted=data.get('picks',{})
                     if not isinstance(submitted,dict):raise Problem('Invalid picks')
@@ -616,7 +687,7 @@ def application(environ,start_response):
                             base=invitations.public_url()
                             if not base:raise Problem('The site URL is not configured. Ask the site operator to set APP_URL.',503)
                             link=f"{base}/?season={season}&week={week}#picks"
-                            message=f"Saturday Club: Week {week} picks are ready! {link} Sign in, choose teams, then tap Save picks. Look for All picks saved. Each game locks at kickoff. To opt out of future reminders, turn off texts in Account > Notification preferences."
+                            message=f"Saturday Club: {notifications.period_label(week)} picks are ready! {link} Sign in, choose teams, then tap Save picks. Look for All picks saved. Each game locks at kickoff. To opt out of future reminders, turn off texts in Account > Notification preferences."
                             result={'smsUrl':'sms:'+recipient['phone']+'?body='+urllib.parse.quote(message,safe='')}
                         else:result={'recipients':[{'id':r['id'],'name':r['name']} for r in recipients]}
                     elif route=='admin/slate/notify':
@@ -633,6 +704,11 @@ def application(environ,start_response):
                         for item in data.get('games',[]):
                             g=old.get(item['id'])
                             if not g:raise Problem('Unknown game')
+                            if week==POSTSEASON_WEEK:
+                                category=item.get('postseasonRound',g.get('postseasonRound','bowl'))
+                                if not isinstance(category,str) or category not in POSTSEASON_VALUES:raise Problem('Choose a valid postseason round.')
+                                if category!=g.get('postseasonRound','bowl') and (g.get('included') or locked(g)):raise Problem('Postseason points are fixed after publication.',409)
+                                g['postseasonRound']=category
                             if locked(g):
                                 if bool(item.get('included'))!=bool(g.get('included')):raise Problem('A game has started and its slate selection is locked. Refresh the slate.',409)
                                 continue
@@ -642,7 +718,9 @@ def application(environ,start_response):
                             if item.get('included') and g.get('spread') is None:raise Problem('Select a spread before including a game')
                             if not item.get('included') and g.get('included') and c.execute('SELECT 1 FROM picks WHERE game_id=? AND season=? AND week=?',(g['id'],season,week)).fetchone():raise Problem('Cannot remove a game after members have picked it',409)
                             g['included']=bool(item.get('included'));put_game(c,g,season,week)
-                        published=game_rows(c,season,week);notifications.publish(c,published,season,week)
+                        published=game_rows(c,season,week)
+                        if sum(bool(g.get('included')) and g.get('postseasonRound')=='championship' and g.get('status')!='void' for g in published)>1:raise Problem('Only one national championship game can be published.',409)
+                        notifications.publish(c,published,season,week)
                         result={'ok':True}
                         if data.get('notifyMembers') is True:
                             try:result['campaign']=notifications.queue(c,published,season,week,user['id'],kickoff)
@@ -658,7 +736,7 @@ def application(environ,start_response):
 def period(data):
     try:season=int(data.get('season',2026));week=int(data.get('week',12))
     except (ValueError,TypeError):raise Problem('Invalid season or week')
-    if not (2000<=season<=2100 and 1<=week<=18):raise Problem('Season or week is out of range')
+    if not (2000<=season<=2100 and 1<=week<=POSTSEASON_WEEK):raise Problem('Season or week is out of range')
     return season,week
 def validate_game(g):
     if not g.get('away') or not g.get('home') or isinstance(g.get('spread'),bool) or not isinstance(g.get('spread'),(float,int)) or not math.isfinite(g['spread']) or abs(g['spread'])>100 or kickoff(g)<=time.time():raise Problem('Teams, a valid spread, and a future kickoff are required')
