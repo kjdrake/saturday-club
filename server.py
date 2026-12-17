@@ -393,11 +393,14 @@ _current_period_cache=None
 _current_period_lock=threading.Lock()
 def current_period():
     global _current_period_cache
+    # The league's postseason slate takes precedence over a lagging ESPN week.
+    result=calendar_period()
+    if result['week']==POSTSEASON_WEEK:
+        return result
     now=time.time()
     with _current_period_lock:
         if _current_period_cache and now-_current_period_cache['at']<900:
             return _current_period_cache['period']
-        result=calendar_period()
         try:
             feed=fetch_json('https://site.api.espn.com/apis/site/v2/sports/football/college-football/scoreboard?groups=80&limit=1')
             year=int(feed['season']['year'])
