@@ -6,6 +6,9 @@ import test_app
 
 class CurrentPeriodTests(unittest.TestCase):
     def setUp(self):
+        self.calendar=patch.object(server,'calendar_period',wraps=server.calendar_period)
+        self.mock_calendar=self.calendar.start()
+        self.addCleanup(self.calendar.stop)
         self.previous=server._current_period_cache
         server._current_period_cache=None
 
@@ -21,6 +24,7 @@ class CurrentPeriodTests(unittest.TestCase):
                 self.assertEqual(server.calendar_period(datetime.date(*date)),dict(zip(('season','week'),expected)))
 
     def test_feed_and_cache(self):
+        self.mock_calendar.return_value={'season':2028,'week':7}
         with patch.object(server,'fetch_json',return_value={'season':{'year':2028,'type':2},'week':{'number':7}}) as fetch:
             self.assertEqual(server.current_period(),{'season':2028,'week':7})
             self.assertEqual(server.current_period(),{'season':2028,'week':7})
@@ -34,10 +38,18 @@ class CurrentPeriodTests(unittest.TestCase):
                 self.assertEqual(server.current_period(),fallback)
 
     def test_preseason_and_postseason(self):
+        self.mock_calendar.return_value={'season':2026,'week':14}
         for kind,week in [(1,1),(3,19)]:
             server._current_period_cache=None
             with patch.object(server,'fetch_json',return_value={'season':{'year':2026,'type':kind}}):
                 self.assertEqual(server.current_period(),{'season':2026,'week':week})
+
+    def test_postseason_calendar_overrides_stale_feed_and_cache(self):
+        self.mock_calendar.return_value={'season':2026,'week':19}
+        server._current_period_cache={'at':server.time.time(),'period':{'season':2026,'week':15}}
+        with patch.object(server,'fetch_json',return_value={'season':{'year':2026,'type':2},'week':{'number':15}}) as fetch:
+            self.assertEqual(server.current_period(),{'season':2026,'week':19})
+            fetch.assert_not_called()
 
 class CurrentPeriodRouteTests(unittest.TestCase):
     setUp=test_app.AppTests.setUp
